@@ -1,15 +1,22 @@
+@file:OptIn(kotlin.time.ExperimentalTime::class)
+
 package com.github.avrokotlin.avro4k.encoding
 
 import com.github.avrokotlin.avro4k.Avro
 import com.github.avrokotlin.avro4k.AvroAssertions
 import com.github.avrokotlin.avro4k.decodeFromByteArray
 import com.github.avrokotlin.avro4k.encodeRaw
+import com.github.avrokotlin.avro4k.encodeToByteArray
 import com.github.avrokotlin.avro4k.record
 import com.github.avrokotlin.avro4k.schema
 import com.github.avrokotlin.avro4k.writeIntBlocks
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import kotlinx.serialization.Serializable
+import org.apache.avro.LogicalTypes
+import org.apache.avro.Schema
+import org.apache.avro.SchemaBuilder
+import kotlin.time.Instant
 
 internal class ArrayEncodingTest : StringSpec({
     "support array of booleans" {
@@ -120,6 +127,52 @@ internal class ArrayEncodingTest : StringSpec({
 
         Avro.decodeFromByteArray<List<List<Int>>>(Avro.schema<List<List<Int>>>(), bytes) shouldBe listOf(listOf(1, 2, 3), emptyList(), listOf(4, 5, 6))
     }
+
+    "decode arrays of ints around an array of unions" {
+        @Serializable
+        data class TestIntArraysAroundUnions(val first: List<Int>, val unions: List<Int>, val last: List<Int>)
+
+        val ints = Schema.createArray(Schema.create(Schema.Type.INT))
+        val unions = Schema.createArray(Schema.createUnion(Schema.create(Schema.Type.INT), Schema.create(Schema.Type.STRING)))
+        val schema =
+            SchemaBuilder.record("TestIntArraysAroundUnions").fields()
+                .name("first").type(ints).noDefault()
+                .name("unions").type(unions).noDefault()
+                .name("last").type(ints).noDefault()
+                .endRecord()
+        val bytes =
+            encodeRaw {
+                writeIntBlocks(listOf(1, 2))
+                writeLong(2)
+                writeIndex(1)
+                writeString("7")
+                writeIndex(0)
+                writeInt(8)
+                writeLong(0)
+                writeIntBlocks(listOf(3))
+            }
+
+        Avro.decodeFromByteArray<TestIntArraysAroundUnions>(schema, bytes) shouldBe TestIntArraysAroundUnions(listOf(1, 2), listOf(7, 8), listOf(3))
+    }
+    "decode an array of logical type elements" {
+        val schema = Schema.createArray(LogicalTypes.timestampMillis().addToSchema(Schema.create(Schema.Type.LONG)))
+        val bytes =
+            encodeRaw {
+                writeLong(2)
+                writeLong(1_000)
+                writeLong(2_000)
+                writeLong(0)
+            }
+
+        Avro.decodeFromByteArray<List<Instant>>(schema, bytes) shouldBe listOf(Instant.fromEpochMilliseconds(1_000), Instant.fromEpochMilliseconds(2_000))
+    }
+    "decode consecutive arrays of different element types" {
+        val writerSchema = Avro.schema<TestWriterArrays>()
+        val bytes = Avro.encodeToByteArray(writerSchema, TestWriterArrays(listOf(1, 2), listOf("a", "b"), listOf(3, 4), listOf(listOf(5), listOf(6, 7))))
+
+        Avro.decodeFromByteArray<TestReaderArrays>(writerSchema, bytes) shouldBe
+            TestReaderArrays(listOf(1, 2), listOf("a", "b"), listOf(3L, 4L), listOf(listOf(5), listOf(6, 7)))
+    }
 }) {
     @Serializable
     private data class TestListDoubles(val doubles: List<Double>)
@@ -132,4 +185,10 @@ internal class ArrayEncodingTest : StringSpec({
 
     @Serializable
     private data class Record(val str: String, val double: Double)
+
+    @Serializable
+    private data class TestWriterArrays(val ints: List<Int>, val strings: List<String>, val promotedToLongs: List<Int>, val nested: List<List<Int>>)
+
+    @Serializable
+    private data class TestReaderArrays(val ints: List<Int>, val strings: List<String>, val promotedToLongs: List<Long>, val nested: List<List<Int>>)
 }
